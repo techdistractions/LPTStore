@@ -1,0 +1,6 @@
+*.o
+*.SYS
+!CONFIG.SYS
+*.COM
+*.IMG
+RESULTS.TXT
