@@ -16,7 +16,7 @@ _start:
  .long -1
  .word 0x0802             # 32-bit sector addresses; open/close/removable calls
  .word strategy, entry
- .byte 1
+unit_count: .byte 1
  .ascii "SHPCFR1"        # signature at header+11, unit count at +10
  .word info              # R12 private read-only metadata pointer
  .word 0x173a            # R17 private control ABI signature
@@ -42,8 +42,22 @@ entry:
  mov al,es:[bx+2]
  or al,al
  jz init_dispatch
- cmp byte ptr es:[bx+1],0
- jne badunit
+ mov dl,es:[bx+1]
+ cmp dl,[unit_count]
+ jae badunit
+ # Keep legacy private operations restricted to unit zero.
+ cmp al,0x80
+ jb unit_selected
+ cmp al,0x87
+ je unit_selected
+ or dl,dl
+ jnz badunit
+unit_selected:
+ xor dh,dh
+ mov si,dx
+ shl si,1
+ mov si,[bpbptr+si]
+ mov [selected_bpb],si
  cmp al,0x80
  jae private_dispatch
  cmp al,1
@@ -88,7 +102,8 @@ media_result:
 buildbpb:
  cmp byte ptr [online],1
  jne not_ready
- mov word ptr es:[bx+18],offset bpb
+ mov ax,[selected_bpb]
+ mov es:[bx+18],ax
  mov word ptr es:[bx+20],cs
  cmp byte ptr [pending],1
  jne bpb_clear
@@ -125,6 +140,8 @@ private_dispatch:
  jne private_bad
  cmp al,0x80
  je private_status
+ cmp al,0x87
+ je private_volume
  cmp al,0x83
  je private_ro
  cmp al,0x84
@@ -142,6 +159,24 @@ private_dispatch:
 private_bad:
  mov ax,0x8103
  jmp finish
+private_volume:
+ cmp byte ptr [online],1
+ jne not_ready
+ mov si,offset part
+ cmp byte ptr [removable],1
+ je private_volume_fields
+ mov si,[selected_bpb]
+ sub si,8
+private_volume_fields:
+ mov ax,[si]
+ mov es:[bx+16],ax
+ mov ax,[si+2]
+ mov es:[bx+18],ax
+ mov ax,[si+4]
+ mov es:[bx+20],ax
+ mov ax,[si+6]
+ mov es:[bx+22],ax
+ jmp success
 private_status:
  mov al,[online]
  cmp byte ptr [safe_off],1
@@ -240,6 +275,8 @@ private_abort:
  mov byte ptr [safe_off],0
  jmp success
 private_ro:
+ cmp byte ptr [unit_count],1
+ jne private_busy
  cmp byte ptr [online],1
  jne not_ready
  cmp word ptr [opens],0
@@ -248,6 +285,8 @@ private_ro:
  mov byte ptr [mount_rw],0
  jmp success
 private_rw:
+ cmp byte ptr [unit_count],1
+ jne private_busy
  cmp byte ptr [online],1
  jne not_ready
  cmp byte ptr [pending],0
@@ -384,16 +423,24 @@ short_lba:
  add ax,[left]
  adc dx,0
  jc range_error
- cmp dx,[volsize+2]
+ mov si,offset volsize
+ cmp byte ptr [removable],1
+ je range_fields
+ mov si,[selected_bpb]
+ sub si,8 # record: physical start (4), size (4), BPB (25)
+ add si,4
+range_fields:
+ cmp dx,[si+2]
  ja range_error
  jb range_ok
- cmp ax,[volsize]
+ cmp ax,[si]
  ja range_error
 range_ok:
  mov ax,[lba]
  mov dx,[lba+2]
- add ax,[part]
- adc dx,[part+2]
+ add ax,[si-4]
+ adc dx,[si-2]
+ jc range_error
  mov [lba],ax
  mov [lba+2],dx
  mov ax,es:[bx+14]
@@ -551,7 +598,8 @@ done: .word 0
 batch_done_base: .word 0
 batch: .byte 0
 dest: .long 0
-bpbptr: .word bpb
+selected_bpb: .word bpb
+bpbptr: .word bpb,bpb,bpb,bpb
 bpb: .space 25
 buffer: .space 512
 id_msg: .ascii "CF model: "
@@ -561,6 +609,9 @@ id_fw: .space 8,32
  .ascii "\r\nCapacity: $"
 id_size: .space 10,32
 id_size_end: .ascii " MiB (whole)\r\n$"
+# Variable-size resident volume records; unused records released in fixed mode.
+# 33 bytes each: start LBA, sector count, original BPB.
+volume_records: .space 4*33
 resident_end:
 # Initialization only, discarded by DOS.
 acquire:
@@ -787,6 +838,7 @@ init_skip_parse:
  mov byte ptr [attempt],0
  mov byte ptr [reject_why],0
 retry_probe:
+ mov byte ptr [found_count],0
  mov byte ptr [operation],4
  inc byte ptr [attempt]
  mov byte ptr [trace_step],1
@@ -888,6 +940,8 @@ probe_normal:
  mov byte ptr [why],1
  cmp word ptr [mbr+510],0xaa55
  jne layout_error
+ call check_mbr_ranges
+ jc layout_error
  mov word ptr [scanptr],offset mbr+446
  mov byte ptr [scanleft],4
 primary_loop:
@@ -904,12 +958,16 @@ primary_loop:
  call read_one
  jc init_io_error
  call validate
- jnc mount_valid
+ jc primary_next
+ call accept_volume
+ jc layout_error
+ call enough_volumes
+ jc mount_valid
 primary_next:
  add word ptr [scanptr],16
  dec byte ptr [scanleft]
  jnz primary_loop
- # Extended partitions: bounded EBR chain, one logical FAT volume.
+ # Extended partitions: bounded forward EBR chains.
  mov word ptr [scanptr],offset mbr+446
  mov byte ptr [scanleft],4
 extended_scan:
@@ -971,6 +1029,13 @@ ebr_loop:
  cmp ax,[extbase]
  jb ebr_link
 ebr_lower_ok:
+ # A logical partition must begin strictly after its own EBR.
+ cmp dx,[ebr+2]
+ jb ebr_link
+ ja logical_after_ebr
+ cmp ax,[ebr]
+ jbe ebr_link
+logical_after_ebr:
  add ax,[partlen]
  adc dx,[partlen+2]
  cmp dx,[extend+2]
@@ -983,7 +1048,14 @@ ebr_upper_ok:
  call read_one
  jc init_io_error
  call validate
- jnc mount_valid
+ jc ebr_link
+ # The next EBR, if present, must lie outside the current partition.
+ call check_logical_link
+ jc layout_error
+ call accept_volume
+ jc layout_error
+ call enough_volumes
+ jc mount_valid
 ebr_link:
  mov si,offset ebrtab+16
  mov al,[si+4]
@@ -1024,6 +1096,10 @@ extended_next:
  add word ptr [scanptr],16
  dec byte ptr [scanleft]
  jnz extended_scan
+ cmp byte ptr [found_count],0
+ jne mount_valid
+ cmp byte ptr [mbr_has_part],0
+ jne layout_error
  # Fall back to unpartitioned FAT, using original LBA 0 data.
  mov byte ptr [trace_step],10
  push es
@@ -1044,6 +1120,8 @@ extended_next:
  mov [partlen],ax
  mov [partlen+2],dx
  call validate
+ jc layout_error
+ call accept_volume
  jc layout_error
  jmp mount_valid
 # Carry set for recognized partition types (not hidden or FAT32).
@@ -1276,14 +1354,124 @@ remember_rejection:
 rejected_done:
  stc
  ret
-mount_valid:
- # Before enabling experimental writes, cross-check the selected VBR using
- # both independent transfer paths (not just the MBR).
- cmp byte ptr [runtime_mount],1
- je vbr_check
- cmp byte ptr [rw_enabled],1
- jne vbr_agree
-vbr_check:
+# Fixed media enumerates four volumes. Swap mode deliberately remains single-unit.
+enough_volumes:
+ cmp byte ptr [removable],1
+ je enough_yes
+ cmp byte ptr [found_count],4
+ jae enough_yes
+ clc
+ ret
+enough_yes:
+ stc
+ ret
+# Refuse malformed or overlapping primary partition table entries before mounting.
+# Each nonempty entry must have a nonzero start, length, and fit on the card.
+# Superfloppy FAT boot code is not interpreted as a table unless a FAT/extended type exists.
+check_mbr_ranges:
+ mov byte ptr [mbr_has_part],0
+ mov si,offset mbr+446
+ mov cx,4
+mbr_find_type:
+ call is_fat
+ jc mbr_check_start
+ mov al,[si+4]
+ call is_extended
+ jc mbr_check_start
+ add si,16
+ loop mbr_find_type
+ clc
+ ret
+mbr_check_start:
+ mov byte ptr [mbr_has_part],1
+ mov si,offset mbr+446
+mbr_outer:
+ cmp byte ptr [si+4],0
+ je mbr_outer_next
+ mov ax,[si+8]
+ mov dx,[si+10]
+ mov bx,ax
+ or bx,dx
+ jz mbr_bad
+ mov [range_start],ax
+ mov [range_start+2],dx
+ mov bx,[si+12]
+ or bx,[si+14]
+ jz mbr_bad
+ add ax,[si+12]
+ adc dx,[si+14]
+ jc mbr_bad
+ cmp dx,[capacity+2]
+ ja mbr_bad
+ jb mbr_end_ok
+ cmp ax,[capacity]
+ ja mbr_bad
+mbr_end_ok:
+ mov [range_end],ax
+ mov [range_end+2],dx
+ mov di,si
+ add di,16
+mbr_inner:
+ cmp di,offset mbr+510
+ jae mbr_outer_next
+ cmp byte ptr [di+4],0
+ je mbr_inner_next
+ # Disjoint if other.start >= this.end or other.end <= this.start.
+ mov ax,[di+8]
+ mov dx,[di+10]
+ cmp dx,[range_end+2]
+ ja mbr_inner_next
+ jb mbr_compare_end
+ cmp ax,[range_end]
+ jae mbr_inner_next
+mbr_compare_end:
+ add ax,[di+12]
+ adc dx,[di+14]
+ jc mbr_bad
+ cmp dx,[range_start+2]
+ jb mbr_inner_next
+ ja mbr_bad
+ cmp ax,[range_start]
+ ja mbr_bad
+mbr_inner_next:
+ add di,16
+ jmp mbr_inner
+mbr_outer_next:
+ add si,16
+ cmp si,offset mbr+510
+ jb mbr_outer
+ clc
+ ret
+mbr_bad:
+ stc
+ ret
+check_logical_link:
+ mov al,[ebrtab+20]
+ call is_extended
+ jnc logical_link_ok
+ mov ax,[extbase]
+ mov dx,[extbase+2]
+ add ax,[ebrtab+24]
+ adc dx,[ebrtab+26]
+ jc logical_link_bad
+ mov bx,[part]
+ mov cx,[part+2]
+ add bx,[partlen]
+ adc cx,[partlen+2]
+ jc logical_link_bad
+ cmp dx,cx
+ jb logical_link_bad
+ ja logical_link_ok
+ cmp ax,bx
+ jb logical_link_bad
+logical_link_ok:
+ clc
+ ret
+logical_link_bad:
+ stc
+ ret
+accept_volume:
+ # Cross-check each selected VBR via independent transfer paths before exposure.
  push es
  push ds
  pop es
@@ -1293,7 +1481,7 @@ vbr_check:
  rep movsw
  pop es
  call read_one_fast
- jc init_io_error
+ jc accept_bad
  push es
  push ds
  pop es
@@ -1302,21 +1490,66 @@ vbr_check:
  mov cx,256
  repe cmpsw
  pop es
- je vbr_agree
- mov byte ptr [why],15
- mov byte ptr [reject_why],15
- jmp layout_error
-vbr_agree:
- call report_identity
- # copy standard 25-byte FAT BPB to resident memory.
+ jne accept_bad
+ # Record only accepted, bounded volumes. Preserve shared hardware state.
+ xor ax,ax
+ mov al,[found_count]
+ mov bx,33
+ mul bx
+ mov di,offset volume_records
+ add di,ax
+ mov ax,[part]
+ mov [di],ax
+ mov ax,[part+2]
+ mov [di+2],ax
+ mov ax,[volsize]
+ mov [di+4],ax
+ mov ax,[volsize+2]
+ mov [di+6],ax
+ add di,8
+ xor bx,bx
+ mov bl,[found_count]
+ shl bx,1
+ mov [bpbptr+bx],di
  push es
- push cs
+ push ds
  pop es
  mov si,offset buffer+11
+ mov cx,25
+ rep movsb
+ pop es
+ inc byte ptr [found_count]
+ clc
+ ret
+accept_bad:
+ mov byte ptr [why],15
+ stc
+ ret
+mount_valid:
+ # Keep the legacy metadata and single-volume swap ABI for unit zero.
+ mov ax,[volume_records]
+ mov [part],ax
+ mov ax,[volume_records+2]
+ mov [part+2],ax
+ mov ax,[volume_records+4]
+ mov [volsize],ax
+ mov ax,[volume_records+6]
+ mov [volsize+2],ax
+ push es
+ push ds
+ pop es
+ mov si,offset volume_records+8
  mov di,offset bpb
  mov cx,25
  rep movsb
  pop es
+ cmp byte ptr [removable],1
+ jne multi_ready
+ mov word ptr [bpbptr],offset bpb
+multi_ready:
+ mov al,[found_count]
+ mov [unit_count],al
+ call report_identity
  call report_trace
  mov byte ptr [online],1
  .ifdef PROBE
@@ -1333,8 +1566,12 @@ vbr_agree:
  cmp byte ptr [runtime_mount],1
  je remount_return
  les bx,[req]
- mov byte ptr es:[bx+13],1
- mov ax,offset resident_end
+ mov al,[unit_count]
+ mov es:[bx+13],al
+ xor ah,ah
+ mov cx,33
+ mul cx
+ add ax,offset volume_records
  cmp byte ptr [removable],1
  jne init_end_selected
  mov ax,offset full_end
@@ -1355,6 +1592,11 @@ init_end_selected:
 mounted_ro:
  mov dx,offset romode
 mounted_mode:
+ call print
+ mov al,[unit_count]
+ add al,'0'
+ mov [count_digit],al
+ mov dx,offset count_msg
  call print
 remount_return:
  mov ax,0x0100
@@ -1408,6 +1650,8 @@ init_fail:
  mov cx,25
  rep movsb
  mov byte ptr [online],0
+ mov byte ptr [unit_count],1
+ mov word ptr [bpbptr],offset bpb
  mov byte ptr [safe_off],1
  mov byte ptr [rw_enabled],0
  mov byte ptr [changed],1
@@ -1682,8 +1926,14 @@ trace_caps: .ascii "0000 sectors="
 trace_cap: .ascii "00000000\r\n$"
 retrymsg: .ascii "LPTSTORE: trying next startup profile...\r\n$"
 
+mbr_has_part: .byte 0
+found_count: .byte 0
+range_start: .long 0
+range_end: .long 0
+count_msg: .ascii "LPTSTORE: volumes mounted: "
+count_digit: .ascii "0\r\n$"
 partlen: .long 0
-initmsg: .ascii "LPTSTORE 0.0.3: probing CF...\r\n$"
+initmsg: .ascii "LPTSTORE 0.0.4: probing CF...\r\n$"
 mounted: 
  .ifdef PROBE
  .ascii "LPTSTORE: standalone probe OK, simulated drive "

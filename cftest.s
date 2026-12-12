@@ -432,7 +432,7 @@ numout:
  int 0x21
  loop numout
  ret
-intro: .ascii "LPTSTORE 0.0.3 - DOS block-device test (read-only)\r\n$"
+intro: .ascii "LPTSTORE 0.0.4 - DOS block-device test (read-only)\r\n$"
 foundmsg: .ascii "Resident LPTSTORE driver found at "
 letter: .ascii "?:\r\n$"
 memmsg: .ascii "FAIL: need 64 KiB free conventional memory.\r\n$"

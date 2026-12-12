@@ -57,6 +57,10 @@ arg_end:
  cmp byte ptr [si],13
  jne usage
 parsed:
+ cmp byte ptr [action],'P'
+ jne parsed_action
+ mov byte ptr [action],0
+parsed_action:
  mov ah,0x52
  int 0x21
  mov ax,es:[bx+4]
@@ -104,6 +108,8 @@ next_dpb:
  loop find_dpb
  jmp missing
 driver_found:
+ mov al,es:[di+10]
+ mov [units],al
  mov ax,es:[di+6]
  mov [strategy],ax
  mov [strategy+2],es
@@ -115,6 +121,8 @@ driver_found:
  jc failed
  cmp byte ptr [action],0
  je show_status
+ cmp byte ptr [units],1
+ jne multi_refused
  cmp byte ptr [action],'O'
  je check_console_drive
  cmp byte ptr [action],'W'
@@ -329,7 +337,64 @@ cap_shift:
  mov dx,offset rw_msg
 access_print:
  call say
+ # List DOS drive letters belonging to the same device header. No raw I/O.
+ mov dx,offset unitsmsg
+ call say
+ mov ah,0x52
+ int 0x21
+ les bx,es:[bx]
+ mov cx,26
+list_units:
+ cmp bx,0xffff
+ je list_done
+ cmp word ptr es:[bx+0x13],0
+ jne list_next
+ mov ax,es:[bx+0x15]
+ cmp ax,[entry+2]
+ jne list_next
+ push es
+ push bx
+ push cx
+ mov al,es:[bx+1]
+ mov [packet+1],al
+ mov dl,es:[bx]
+ add dl,'A'
+ mov ah,2
+ int 0x21
+ mov dx,offset list_lba_msg
+ call say
+ mov al,0x87
+ call request
+ jc list_query_fail
+ mov ax,[packet+16]
+ mov dx,[packet+18]
+ call decimal32
+ mov dx,offset list_size_msg
+ call say
+ mov ax,[packet+20]
+ mov dx,[packet+22]
+ call decimal32
+ jmp list_query_done
+list_query_fail:
+ mov dx,offset list_unknown_msg
+ call say
+list_query_done:
+ mov byte ptr [packet+1],0
+ mov dx,offset units_end
+ call say
+ pop cx
+ pop bx
+ pop es
+list_next:
+ les bx,es:[bx+0x19]
+ loop list_units
+list_done:
+ mov dx,offset units_end
+ call say
  jmp ok
+multi_refused:
+ mov dx,offset multimsg
+ jmp error_msg
 # Direct far calls with DOS-style packet, outside DOS critical sections.
 request:
  mov [packet+2],al
@@ -454,14 +519,21 @@ digits: .space 10
 digits_end: .byte 36
 action: .byte 0
 critical_seen: .byte 0
+units: .byte 0
 drive: .byte 0
+unitsmsg: .ascii "Mounted DOS volumes:\r\n$"
+list_lba_msg: .ascii ": Start LBA $"
+list_size_msg: .ascii ", sectors $"
+list_unknown_msg: .ascii "unavailable$"
+units_end: .ascii "\r\n$"
+multimsg: .ascii "Multiple volumes: access mode changes require reboot.\r\n$"
 rootpath: .asciz "?:\\"
 drive_msg: .ascii ": LPTSTORE drive\r\n$"
-intro: .ascii "LPTSTORE 0.0.3 CF Manager\r\n$"
+intro: .ascii "LPTSTORE 0.0.4 CF Manager\r\n$"
 helpmsg: .ascii "CFUTIL [/U | /M | /S | /RO | /RW]\r\n$"
 consolemsg: .ascii "Run CFUTIL directly without redirection.\r\n$"
 dosmsg: .ascii "Requires MS-DOS 6.22.\r\n$"
-missingmsg: .ascii "LPTSTORE 0.0.3 driver not found.\r\n$"
+missingmsg: .ascii "LPTSTORE 0.0.4 driver not found.\r\n$"
 fixederr: .ascii "Fixed mode. Boot with /SUPSWAP first.\r\n$"
 amsg: .ascii "Exit Windows/apps and switch to A: first.\r\n$"
 busymsg: .ascii "Open CF files or invalid DOS file table; no change made.\r\n$"

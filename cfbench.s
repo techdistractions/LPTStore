@@ -471,7 +471,7 @@ skip_mirror:
  pop bx
  pop ax
  ret
-intro: .asciz "LPTSTORE 0.0.3: DOS file benchmark; 512 KiB scratch file.\r\n"
+intro: .asciz "LPTSTORE 0.0.4: DOS file benchmark; 512 KiB scratch file.\r\n"
 swmsg: .asciz "Sequential write: 512 KiB (includes close/flush)...\r\n"
 srmsg: .asciz "Sequential read: 512 KiB + integrity compare...\r\n"
 rrmsg: .asciz "Random read: 128 x 512 bytes + verify...\r\n"

@@ -50,11 +50,16 @@ test:
 partition:
  call tail
  call loaded
- jc test_start_jump
+ jc mounted_partitions
  jmp offline
- test_start_jump:
- jmp test_start
+mounted_partitions:
+ # CFCTL status lists all drive letters; /P parsed as status there.
+ jmp ctl_start
 format:
+ cmp byte ptr [si],'2'
+ je fmt_two
+ cmp byte ptr [si],'4'
+ je fmt_four
  mov ax,[si]
  cmp ax,0x3631 # 16
  je fmt16
@@ -71,10 +76,19 @@ fmt_fat16:
  mov byte ptr [format_mode],64
  add si,2
  jmp fmt_args
+fmt_two:
+ mov byte ptr [format_mode],2
+ inc si
+ jmp fmt_tail
+fmt_four:
+ mov byte ptr [format_mode],4
+ inc si
+ jmp fmt_tail
 fmt16:
  mov byte ptr [format_mode],16
 fmt_args:
  add si,2
+fmt_tail:
  call tail
  call loaded
  jc loaded_error
@@ -179,7 +193,7 @@ dosmsg: .ascii "CFUTIL requires MS-DOS 6.22.\r\n$"
 loadedmsg: .ascii "Refused: LPTSTORE installed. Reboot with F5 to skip CONFIG.SYS.\r\n$"
 amsg: .ascii "Run from A: with Windows and disk caches closed.\r\n$"
 consolemsg: .ascii "Direct console required.\r\n$"
-helpmsg: .ascii "CFUTIL 0.0.3 - DOS 6.22\r\n"
+helpmsg: .ascii "CFUTIL 0.0.4 - DOS 6.22\r\n"
  .ascii "CFUTIL       status / identity\r\n"
  .ascii " /M mount    /U unmount   /S swap (requires /SUPSWAP)\r\n"
  .ascii " /RO read-only            /RW read/write\r\n"
@@ -187,6 +201,7 @@ helpmsg: .ascii "CFUTIL 0.0.3 - DOS 6.22\r\n"
  .ascii " /P partition/volume probe (read-only)\r\n"
  .ascii " /F16 partition + format up to 16 MiB FAT12\r\n"
  .ascii " /F32 partition + format near 32 MB FAT12\r\n"
+ .ascii " /F2 /F4 erase card; create 2 or 4 FAT12 partitions\r\n"
  .ascii " /FAT16 partition + format FAT16 (32 MB to ~2 GiB)\r\n"
  .ascii " Format commands ERASE spare cards; boot F5 first.\r\n$"
 .bss

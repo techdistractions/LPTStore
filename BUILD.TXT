@@ -1,9 +1,13 @@
-LPTSTORE 0.0.3 experimental
-GNU as .arch i8086 and GNU ld: PASS
-LPTSTORE.SYS: 10082 bytes; fixed resident 5645 bytes (5648 rounded); swap 10082 bytes (10096 rounded).
-CFUTIL.COM: 21439 bytes.
-360 KiB image: FAT12 chains, both FAT copies, boot code and system file data and chains verified. Free bytes: 187392.
-Default CONFIG.SYS: DEVICE=A:\LPTSTORE.SYS (no arguments). Optional SWAP.CFG uses /SUPSWAP.
-No physical or emulator execution in this build.
-No change to hardware transfer engine.
-IMG SHA256: 1d6d15b91e9fff0b00970f90c7ba8efcae1518ce80f6c00d3e6a0cf6ffc02cfe
+LPTSTORE 0.0.4 EXPERIMENTAL
+GNU as/ld strict i8086 builds: PASS (DOS6, DOS2).
+Independent geometry reference: 16946 multi-FAT12 cases, 100000 request-boundary cases PASS. These are arithmetic models, not assembly execution.
+DOS6 driver 10868 bytes, CFUTIL 23870 bytes.
+DOS6 resident (1..4 units, paragraph rounded): [5824, 5856, 5888, 5920]; single-volume swap 10880 bytes.
+DOS2 resident (1..4 units, paragraph rounded): [5264, 5296, 5328, 5360].
+DOS6 free image bytes 183296, SHA256 2254469d5ebdab031bb1ad43200259229f104c04af889d95e7a9b4cde1e95d7d
+DOS2 free image bytes 294912, SHA256 391d02a3f366915558d46ff7d0a0c8cf28a2831ceab939cd9d957b0c73a6968d
+FAT copies, allocation chains, boot code and unchanged system files checked.
+Original build validation did not execute hardware or emulator tests.
+2026-12-12: tester confirms multiple FAT12 partitions working on physical
+PC-7100 under DOS2X. DOS6 multi-volume FAT16, formatter and swap remain
+unqualified. All three rebuilt binaries byte-identical to original packages.
