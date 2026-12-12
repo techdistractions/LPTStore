@@ -1,9 +1,9 @@
 .intel_syntax noprefix
 .code16
 .arch i8086
-.global _start
+.global bench_start
 .text
-_start:
+bench_start:
  push cs
  pop ds
  push cs
@@ -21,6 +21,14 @@ _start:
  mov dx,offset critical
  mov ax,0x2524
  int 0x21
+ mov ax,0x4400
+ mov bx,1
+ int 0x21
+ jc stdout_disk
+ test dl,0x80
+ jz stdout_disk
+ mov byte ptr [console_stdout],1
+stdout_disk:
  mov dx,offset intro
  call say
  # Find C: DPB and confirm exact LPTSTORE device header, never write other drive.
@@ -31,21 +39,36 @@ _start:
 scan:
  cmp bx,0xffff
  je no_driver
- cmp byte ptr es:[bx],2
- je check_driver
+ push es
+ push bx
+ les di,es:[bx+0x13]
+ cmp word ptr es:[di+11],0x4853
+ jne next_dpb
+ cmp word ptr es:[di+13],0x4350
+ jne next_dpb
+ cmp word ptr es:[di+15],0x5246
+ jne next_dpb
+ cmp byte ptr es:[di+17],'1'
+ jne next_dpb
+ cmp word ptr es:[di+20],0x173a
+ jne next_dpb
+ pop bx
+ pop es
+ mov al,es:[bx]
+ cmp al,2
+ jb no_driver
+ cmp al,25
+ ja no_driver
+ add al,'A'
+ mov [filename],al
+ jmp found_driver
+next_dpb:
+ pop bx
+ pop es
  les bx,es:[bx+0x19]
  loop scan
  jmp no_driver
-check_driver:
- les di,es:[bx+0x13]
- cmp word ptr es:[di+11],0x4853
- jne no_driver
- cmp word ptr es:[di+13],0x4350
- jne no_driver
- cmp word ptr es:[di+15],0x5246
- jne no_driver
- cmp byte ptr es:[di+17],'1'
- jne no_driver
+found_driver:
  push ds
  pop es
  mov di,offset changed
@@ -432,9 +455,12 @@ str_done:
  int 0x21
  pop dx
  pop cx
+ cmp byte ptr [console_stdout],1
+ je skip_mirror
  mov bx,2
  mov ah,0x40
  int 0x21
+skip_mirror:
  # Commit log after each checkpoint. Ignore failure (console devices may reject).
  mov bx,1
  mov ah,0x68
@@ -445,7 +471,7 @@ str_done:
  pop bx
  pop ax
  ret
-intro: .asciz "LPTSTORE 0.0.1: DOS file benchmark; 512 KiB scratch file.\r\n"
+intro: .asciz "LPTSTORE 0.0.3: DOS file benchmark; 512 KiB scratch file.\r\n"
 swmsg: .asciz "Sequential write: 512 KiB (includes close/flush)...\r\n"
 srmsg: .asciz "Sequential read: 512 KiB + integrity compare...\r\n"
 rrmsg: .asciz "Random read: 128 x 512 bytes + verify...\r\n"
@@ -463,10 +489,10 @@ passmsg: .asciz "PASS: all bytes verified; scratch file deleted.\r\n"
 badmsg: .asciz "FAIL: data mismatch.\r\n"
 shortmsg: .asciz "FAIL: short DOS I/O.\r\n"
 errmsg: .asciz "FAIL: DOS error decimal "
-nodrvmsg: .asciz "FAIL: C: not mounted by LPTSTORE.\r\n"
+nodrvmsg: .asciz "FAIL: LPTSTORE drive not installed.\r\n"
 earlymsg: .ascii "Requires DOS 6.x and 64 KiB program memory.\r\n$"
 failmsg: .asciz "Benchmark failed. Scratch file (if created) retained; do not rerun until investigated.\r\n"
-filename: .asciz "C:\\SLPT16B.$$$"
+filename: .asciz "?:\\LPTBENCH.$$$"
 handle: .word 0xffff
 sector: .word 0
 remaining: .word 0
@@ -474,9 +500,10 @@ started: .word 0
 elapsed: .word 0
 size_kib: .word 0
 errcode: .word 0
+console_stdout: .byte 0
 number: .space 6
 # Buffers zero-filled by executable; use .bss to avoid floppy footprint.
-.bss
-changed: .space 1024
-expected: .space 16384
-actual: .space 16384
+.extern scratch
+.set changed,scratch
+.set expected,scratch+1024
+.set actual,scratch+17408

@@ -1,12 +1,18 @@
 .intel_syntax noprefix
 .code16
 .arch i8086
+.ifdef PROBE
+.global probe_start
+.else
 .global _start
+.endif
 .text
-_start:
- .ifdef PROBE
+.ifdef PROBE
+probe_start:
  jmp probe_entry
- .endif
+.else
+_start:
+.endif
  .long -1
  .word 0x0802             # 32-bit sector addresses; open/close/removable calls
  .word strategy, entry
@@ -109,7 +115,7 @@ device_close:
 not_ready:
  mov ax,0x8102
  jmp finish
-# Private requests invoked directly from CFCTL, never via DOS IOCTL.
+# Private requests invoked directly from CFUTIL, never via DOS IOCTL.
 # DS=CS; request byte 13 = state (0=offline fault,1=online,2=safely unmounted,
 # 3=mount awaiting DOS rebuild), byte 14=RW, byte 15=removable.
 private_dispatch:
@@ -119,16 +125,16 @@ private_dispatch:
  jne private_bad
  cmp al,0x80
  je private_status
+ cmp al,0x83
+ je private_ro
+ cmp al,0x84
+ je private_rw
  cmp byte ptr [removable],1
  jne private_bad
  cmp al,0x81
  je private_unmount
  cmp al,0x82
  je private_mount
- cmp al,0x83
- je private_ro
- cmp al,0x84
- je private_rw
  cmp al,0x85
  je private_commit
  cmp al,0x86
@@ -195,6 +201,8 @@ private_mount:
  jne private_busy
  mov byte ptr [safe_off],0
  mov byte ptr [runtime_mount],1
+ mov al,[mount_rw]
+ mov [rw_enabled],al
  call init
  mov byte ptr [runtime_mount],0
  test ax,0x8000
@@ -205,6 +213,7 @@ private_mount:
  mov byte ptr [pending],1
  jmp success
 private_mount_fail:
+ mov byte ptr [rw_enabled],0
  mov byte ptr [safe_off],1
  jmp finish
 private_commit:
@@ -217,6 +226,8 @@ private_commit:
  cmp byte ptr [media_seen],1
  jne private_busy
  mov byte ptr [pending],0
+ mov al,[mount_rw]
+ mov [rw_enabled],al
  jmp success
 private_abort:
  cmp byte ptr [pending],1
@@ -234,6 +245,7 @@ private_ro:
  cmp word ptr [opens],0
  jne private_busy
  mov byte ptr [rw_enabled],0
+ mov byte ptr [mount_rw],0
  jmp success
 private_rw:
  cmp byte ptr [online],1
@@ -243,6 +255,7 @@ private_rw:
  cmp word ptr [opens],0
  jne private_busy
  mov byte ptr [rw_enabled],1
+ mov byte ptr [mount_rw],1
  jmp success
 write_reject:
  mov word ptr es:[bx+18],0
@@ -519,6 +532,8 @@ media_seen: .byte 0
 safe_off: .byte 0
 pending: .byte 0
 runtime_mount: .byte 0
+mount_rw: .byte 0
+hardware_ok: .byte 0
 can_flush: .byte 0
 opens: .word 0
 saved: .word 0
@@ -637,7 +652,8 @@ connect:
  WR 0xa,0x38
  WR 0x12,0x10
  ret
-parse_rw:
+parse_options:
+ mov byte ptr [rw_enabled],1
  # INIT request +18 is CONFIG.SYS command-line far pointer.
  les bx,[req]
  les di,es:[bx+18]
@@ -657,7 +673,7 @@ rw_scan:
  jne rw_next
  mov ax,es:[di+1]
  and ax,0xdfdf
- cmp ax,0x5752
+ cmp ax,0x4f52
  jne rw_next
  mov al,es:[di+3]
  cmp al,32
@@ -671,7 +687,7 @@ rw_scan:
  or al,al
  jne rw_next
 rw_yes:
- mov byte ptr [rw_enabled],1
+ mov byte ptr [rw_enabled],0
  jmp rw_parse_done
 rw_next:
  inc di
@@ -697,7 +713,7 @@ removable_scan:
  push di
  inc di
  mov si,offset removable_word
- mov cx,9
+ mov cx,7
 removable_match:
  mov al,es:[di]
  and al,0xdf
@@ -730,13 +746,15 @@ removable_next:
  loop removable_scan
 removable_done:
  ret
-removable_word: .ascii "REMOVABLE"
+removable_word: .ascii "SUPSWAP"
 init:
  sti # match standalone probe interrupt state; entry restores caller flags
  .ifndef PROBE
  cmp byte ptr [runtime_mount],1
  je init_skip_parse
- call parse_rw
+ call parse_options
+ mov al,[rw_enabled]
+ mov [mount_rw],al
 init_skip_parse:
  .endif
  mov dx,offset initmsg
@@ -763,6 +781,7 @@ init_skip_parse:
  mov es,ax
  test byte ptr es:[0x1fb4],0x40
  jnz rom_error
+ mov byte ptr [hardware_ok],1
  call bios_ticks
  mov [init_ticks],dx
  mov byte ptr [attempt],0
@@ -857,6 +876,13 @@ no_flush_cap:
  mov byte ptr [reject_why],15
  jmp layout_error
 initial_agree:
+ .ifdef PROBE
+ cmp byte ptr [format_mode],0
+ je probe_normal
+ call save_mbr
+ jmp fmt_main
+probe_normal:
+ .endif
  # Preserve MBR for candidate enumeration and diagnostics.
  call save_mbr
  mov byte ptr [why],1
@@ -1294,6 +1320,10 @@ vbr_agree:
  call report_trace
  mov byte ptr [online],1
  .ifdef PROBE
+ mov dx,offset mbrmsg
+ call print
+ mov si,offset mbr
+ call dump_sector
  mov byte ptr [online],0
  call disconnect
  .endif
@@ -1364,6 +1394,35 @@ init_fail:
  call print
  cmp byte ptr [runtime_mount],1
  je remount_fail_return
+ .ifndef PROBE
+ cmp byte ptr [removable],1
+ jne init_no_unit
+ cmp byte ptr [hardware_ok],1
+ jne init_no_unit
+ # Reserve a DOS unit with a harmless placeholder BPB; all media I/O fails
+ # until explicit mount. Never advertise placeholder as online.
+ push ds
+ pop es
+ mov si,offset offline_bpb
+ mov di,offset bpb
+ mov cx,25
+ rep movsb
+ mov byte ptr [online],0
+ mov byte ptr [safe_off],1
+ mov byte ptr [rw_enabled],0
+ mov byte ptr [changed],1
+ les bx,[req]
+ mov byte ptr es:[bx+13],1
+ mov word ptr es:[bx+14],offset full_end
+ mov word ptr es:[bx+16],cs
+ mov word ptr es:[bx+18],offset bpbptr
+ mov word ptr es:[bx+20],cs
+ mov dx,offset reservedmsg
+ call print
+ mov ax,0x0100
+ ret
+init_no_unit:
+ .endif
  les bx,[req]
  mov byte ptr es:[bx+13],0
  mov word ptr es:[bx+14],0
@@ -1624,7 +1683,7 @@ trace_cap: .ascii "00000000\r\n$"
 retrymsg: .ascii "LPTSTORE: trying next startup profile...\r\n$"
 
 partlen: .long 0
-initmsg: .ascii "LPTSTORE 0.0.1: probing CF...\r\n$"
+initmsg: .ascii "LPTSTORE 0.0.3: probing CF...\r\n$"
 mounted: 
  .ifdef PROBE
  .ascii "LPTSTORE: standalone probe OK, simulated drive "
@@ -1632,12 +1691,22 @@ mounted:
  .ascii "LPTSTORE: mounted "
  .endif
 letter: .ascii "?: $"
-rwmsg: .ascii "(read/write; use CFCTL for swaps)\r\n$"
+rwmsg: .ascii "(read/write)\r\n$"
 romode: .ascii "(read-only)\r\n$"
-laymsg: .ascii "LPTSTORE: unsupported FAT12/16 layout; no drive installed.\r\n$"
-iomsg: .ascii "LPTSTORE: bridge/ATA error; no drive installed.\r\n$"
+laymsg: .ascii "LPTSTORE: unsupported FAT12/16 layout.\r\n$"
+iomsg: .ascii "LPTSTORE: bridge/ATA error.\r\n$"
 rommsg: .ascii "LPTSTORE: incompatible Sharp ROM/port; no drive installed.\r\n$"
 
+offline_bpb:
+ .word 512
+ .byte 2
+ .word 1
+ .byte 2
+ .word 112,720
+ .byte 0xfd
+ .word 2,9,2
+ .long 0,0
+reservedmsg: .ascii "LPTSTORE: drive reserved offline; CFUTIL /M to mount.\r\n$"
 full_end:
 .ifdef PROBE
 probe_entry:
@@ -1658,4 +1727,7 @@ probe_req: .byte 30,0,0
  .space 19
  .byte 2
  .space 7
+.global format_mode
+format_mode: .byte 0
+.include "format.inc"
 .endif

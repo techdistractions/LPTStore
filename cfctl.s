@@ -1,9 +1,9 @@
 .intel_syntax noprefix
 .code16
 .arch i8086
-.global _start
+.global ctl_start
 .text
-_start:
+ctl_start:
  push cs
  pop ds
  cld
@@ -68,28 +68,42 @@ parsed:
 find_dpb:
  cmp bx,0xffff
  je missing
- cmp byte ptr es:[bx],2
- je check_dpb
+ push es
+ push bx
+ les di,es:[bx+0x13]
+ cmp word ptr es:[di+11],0x4853
+ jne next_dpb
+ cmp word ptr es:[di+13],0x4350
+ jne next_dpb
+ cmp word ptr es:[di+15],0x5246
+ jne next_dpb
+ cmp byte ptr es:[di+17],'1'
+ jne next_dpb
+ cmp word ptr es:[di+20],0x173a
+ jne next_dpb
+ or di,di
+ jnz next_dpb
+ pop bx
+ pop es
+ mov [dpb],bx
+ mov [dpb+2],es
+ mov al,es:[bx]
+ cmp al,2
+ jb missing
+ cmp al,25
+ ja missing
+ mov [drive],al
+ add al,'A'
+ mov [rootpath],al
+ les di,es:[bx+0x13]
+ jmp driver_found
+next_dpb:
+ pop bx
+ pop es
  les bx,es:[bx+0x19]
  loop find_dpb
  jmp missing
-check_dpb:
- mov [dpb],bx
- mov [dpb+2],es
- les di,es:[bx+0x13]
- cmp word ptr es:[di+11],0x4853
- jne missing
- cmp word ptr es:[di+13],0x4350
- jne missing
- cmp word ptr es:[di+15],0x5246
- jne missing
- cmp byte ptr es:[di+17],'1'
- jne missing
- cmp word ptr es:[di+20],0x173a
- jne missing
- # LPTSTORE is a flat driver loaded at offset 0.
- or di,di
- jnz missing
+driver_found:
  mov ax,es:[di+6]
  mov [strategy],ax
  mov [strategy+2],es
@@ -101,8 +115,13 @@ check_dpb:
  jc failed
  cmp byte ptr [action],0
  je show_status
+ cmp byte ptr [action],'O'
+ je check_console_drive
+ cmp byte ptr [action],'W'
+ je check_console_drive
  cmp byte ptr [packet+15],1
  jne fixedmode
+check_console_drive:
  # DOS prompt on A:; never change state from C: or inside Windows.
  mov ah,0x19
  int 0x21
@@ -154,7 +173,8 @@ mount:
  mov byte ptr [critical_seen],0
  les bx,[dpb]
  mov word ptr es:[bx+0x1f],0xffff
- mov dl,3
+ mov dl,[drive]
+ inc dl
  mov ah,0x32
  int 0x21
  push cs
@@ -163,7 +183,8 @@ mount:
  jnz rebuild_fail
  cmp byte ptr [critical_seen],0
  jne rebuild_fail
- mov dl,3
+ mov dl,[drive]
+ inc dl
  mov ah,0x36
  int 0x21
  cmp ax,0xffff
@@ -254,6 +275,11 @@ show_status:
  mov al,0x80
  call request
  jc failed
+ mov dl,[rootpath]
+ mov ah,2
+ int 0x21
+ mov dx,offset drive_msg
+ call say
  mov dx,offset fixedmsg
  cmp byte ptr [packet+15],0
  je mode_print
@@ -428,28 +454,30 @@ digits: .space 10
 digits_end: .byte 36
 action: .byte 0
 critical_seen: .byte 0
-rootpath: .asciz "C:\\"
-intro: .ascii "LPTSTORE 0.0.1 CF Manager\r\n$"
-helpmsg: .ascii "CFCTL [/U | /M | /S | /RO | /RW]\r\n$"
-consolemsg: .ascii "Run CFCTL directly without redirection.\r\n$"
+drive: .byte 0
+rootpath: .asciz "?:\\"
+drive_msg: .ascii ": LPTSTORE drive\r\n$"
+intro: .ascii "LPTSTORE 0.0.3 CF Manager\r\n$"
+helpmsg: .ascii "CFUTIL [/U | /M | /S | /RO | /RW]\r\n$"
+consolemsg: .ascii "Run CFUTIL directly without redirection.\r\n$"
 dosmsg: .ascii "Requires MS-DOS 6.22.\r\n$"
-missingmsg: .ascii "LPTSTORE 0.0.1 C: driver not found.\r\n$"
-fixederr: .ascii "Fixed mode. Boot with /REMOVABLE first.\r\n$"
+missingmsg: .ascii "LPTSTORE 0.0.3 driver not found.\r\n$"
+fixederr: .ascii "Fixed mode. Boot with /SUPSWAP first.\r\n$"
 amsg: .ascii "Exit Windows/apps and switch to A: first.\r\n$"
 busymsg: .ascii "Open CF files or invalid DOS file table; no change made.\r\n$"
 rebuildmsg: .ascii "DOS media rebuild failed. Reboot before use.\r\n$"
 failmsg: .ascii "Operation failed. Do not remove media unless safely unmounted.\r\n$"
 flushmsg: .ascii "Flushing DOS buffers...\r\n$"
-offmsg: .ascii "C: unmounted. Safe to switch OFF external reader.\r\n$"
-swapmsg: .ascii "Replace CF with reader OFF, switch reader ON, press ENTER.\r\nAny other key leaves C: unmounted.\r\n$"
+offmsg: .ascii "Drive unmounted. Safe to switch OFF external reader.\r\n$"
+swapmsg: .ascii "Replace CF with reader OFF, switch reader ON, press ENTER.\r\nAny other key leaves Drive unmounted.\r\n$"
 mountmsg: .ascii "Detecting card and rebuilding DOS media state...\r\n$"
-onmsg: .ascii "C: mounted read-only. Check DIR C: before CFCTL /RW.\r\n$"
+onmsg: .ascii "Drive mounted. Configured access restored.\r\n$"
 fixedmsg: .ascii "Mode: fixed\r\n$"
 remmsg: .ascii "Mode: removable\r\n$"
-online_msg: .ascii "C: online\r\n$"
-offline_msg: .ascii "C: safely unmounted\r\n$"
-faultmsg: .ascii "C: offline after fault; reboot required\r\n$"
-pending_msg: .ascii "C: rebuild pending; writes blocked\r\n$"
+online_msg: .ascii "Drive online\r\n$"
+offline_msg: .ascii "Drive safely unmounted\r\n$"
+faultmsg: .ascii "Drive offline after fault; reboot required\r\n$"
+pending_msg: .ascii "Drive rebuild pending; writes blocked\r\n$"
 modelmsg: .ascii "Model: $"
 fwmsg: .ascii "\r\nFirmware: $"
 capmsg: .ascii "\r\nCapacity: $"

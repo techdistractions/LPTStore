@@ -1,0 +1,9 @@
+LPTSTORE 0.0.3 experimental
+GNU as .arch i8086 and GNU ld: PASS
+LPTSTORE.SYS: 10082 bytes; fixed resident 5645 bytes (5648 rounded); swap 10082 bytes (10096 rounded).
+CFUTIL.COM: 21439 bytes.
+360 KiB image: FAT12 chains, both FAT copies, boot code and system file data and chains verified. Free bytes: 187392.
+Default CONFIG.SYS: DEVICE=A:\LPTSTORE.SYS (no arguments). Optional SWAP.CFG uses /SUPSWAP.
+No physical or emulator execution in this build.
+No change to hardware transfer engine.
+IMG SHA256: 1d6d15b91e9fff0b00970f90c7ba8efcae1518ce80f6c00d3e6a0cf6ffc02cfe

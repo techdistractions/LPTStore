@@ -1,9 +1,9 @@
 .intel_syntax noprefix
 .code16
 .arch i8086
-.global _start
+.global test_start
 .text
-_start:
+test_start:
  push cs
  pop ds
  push cs
@@ -148,6 +148,29 @@ raw_test:
  mov dx,offset rawok
  call puts
  call commit
+ # Exercise high logical LBAs when present; read-only. Compare twice.
+ mov word ptr [packet+4],1
+ mov ax,[volume_sectors]
+ mov dx,[volume_sectors+2]
+ sub ax,1
+ sbb dx,0
+ mov [last_lba],ax
+ mov [last_lba+2],dx
+ mov word ptr [packet],0
+ mov word ptr [packet+2],1
+ cmp dx,1
+ jb high_last
+ call high_sample
+ mov word ptr [packet+2],2
+ cmp word ptr [last_lba+2],2
+ jb high_last
+ call high_sample
+high_last:
+ mov ax,[last_lba]
+ mov dx,[last_lba+2]
+ mov [packet],ax
+ mov [packet+2],dx
+ call high_sample
  # root enumeration, including directory names; no writes to mounted volume.
  mov dx,offset dta
  mov ah,0x1a
@@ -296,13 +319,45 @@ fail:
  call commit
  mov ax,0x4c01
  int 0x21
+high_sample:
+ mov word ptr [packet+6],offset buf1
+ call absread
+ jc raw_fail
+ mov word ptr [packet+6],offset buf2
+ call absread
+ jc raw_fail
+ push cs
+ pop es
+ mov si,offset buf1
+ mov di,offset buf2
+ mov cx,256
+ repe cmpsw
+ jne mismatch
+ mov dx,offset highmsg
+ call puts
+ mov ax,[packet]
+ mov dx,[packet+2]
+ call decimal32
+ mov dx,offset crlf
+ call puts
+ call commit
+ ret
 absread:
  push ds
  push es
  mov al,[drive]
+ cmp word ptr [volume_sectors+2],0
+ jne abs_extended
+ mov cx,[packet+4]
+ mov dx,[packet]
+ mov bx,[packet+6]
+ int 0x25
+ jmp abs_done
+abs_extended:
  mov cx,0xffff
  mov bx,offset packet
  int 0x25
+abs_done:
  # INT25 leaves flags on stack. discard without changing carry.
  pop dx
  pop es
@@ -377,7 +432,7 @@ numout:
  int 0x21
  loop numout
  ret
-intro: .ascii "LPTSTORE 0.0.1 - DOS block-device test (read-only)\r\n$"
+intro: .ascii "LPTSTORE 0.0.3 - DOS block-device test (read-only)\r\n$"
 foundmsg: .ascii "Resident LPTSTORE driver found at "
 letter: .ascii "?:\r\n$"
 memmsg: .ascii "FAIL: need 64 KiB free conventional memory.\r\n$"
@@ -408,6 +463,8 @@ passmsg: .ascii "TEST COMPLETE: EXECUTED TESTS PASS\r\n$"
 filespec: .asciz "?:\\*.*"
 path: .ascii "?:\\"
  .space 13
+highmsg: .ascii "PASS: repeated read at logical sector $"
+last_lba: .long 0
 packet: .long 0
  .word 32
  .word 0,0
@@ -423,7 +480,6 @@ checksum: .word 0
 tick: .word 0
 elapsed: .word 0
 dta: .space 43
-.bss
-.align 2
-buf1: .space 16384
-buf2: .space 16384
+.extern scratch
+.set buf1,scratch
+.set buf2,scratch+16384

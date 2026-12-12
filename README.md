@@ -1,64 +1,66 @@
-# LPTSTORE 0.0.1
+# LPTSTORE 0.0.3 (experimental)
 
-**Parallel Port Storage devices for 8088 PCs**
+**Parallel Port Storage Devices for 8088 PCs**
 
-Small native DOS block-device driver for external parallel-port storage. Written in 8086 assembly; no ASPI stack or third-party DOS driver required.
+Native DOS block-device driver for parallel-port storage, written in strict 8086 assembly. Current hardware: Sharp PC-7100 (Vadem ROM 3.0B, parallel printer mode at 3BCh), Datafab MDCFE-SR / Shuttle EPAT C7 CF adapter. DOS 6.22. No ASPI, redirector or third-party driver required. Generic XT hardware, other protocols and DOS2X are not supported yet.
 
-## Supported hardware
+## Installation
 
-Version 0.0.1 supports the Sharp PC-7100 with Vadem ROM 3.0B, parallel printer mode at 3BCh, and a Shuttle EPAT/EP1284 C7-based parallel CF adapter (Datafab MDCFE-SR). FAT12/FAT16 volume support relies on the host DOS kernel. The current target is MS-DOS 6.22. Generic XT LPT, portable parallel HDDs, Iomega ZIP and DOS2X integration are future work, not supported configurations. The CPU instruction set is 8086/8088-compatible; the hardware interface is currently Sharp-specific.
+Copy LPTSTORE.SYS and CFUTIL.COM to a DOS 6.22 boot disk. Example CONFIG.SYS:
 
-## Install
-
-Copy `LPTSTORE.SYS` to a bootable DOS disk and add to `CONFIG.SYS`:
-
-```ini
-DEVICE=A:\LPTSTORE.SYS /RW
+```
+DEVICE=A:\LPTSTORE.SYS
 ```
 
-Boot with a supported card installed. The driver assigns a DOS drive letter. On a machine with only A: and B: floppy units this is normally C:. Use `DIR C:\` to check the volume. Remove `/RW` to mount read-only. Back up the card before testing. No partitioning or formatting is required for an already supported volume. The example configuration defaults to fixed mode, with the smaller resident footprint.
+In fixed mode, boot with a backed-up card inserted. The driver selects the first supported FAT12/16 primary or logical partition (or a superfloppy). It allocates one DOS drive letter. `CFUTIL` shows the letter, status, model and capacity. No parameters means fixed read/write with the smaller resident footprint. `/RO` enables read-only protection. `/SUPSWAP` retains optional removable-media code; combine with `/RO` if required. `/RW` is no longer necessary; replace old `/REMOVABLE` settings with `/SUPSWAP`. Removable mode is experimental; no card at boot should reserve a letter but that path has not been hardware tested. The qualification disk includes SWAP.CFG and FIXED.CFG; copy the desired file to CONFIG.SYS and reboot.
 
-## Utilities
+## CFUTIL
 
-| Utility | Purpose |
+| Command | Function |
 |---|---|
-| `CFTEST.COM` | Read-only DOS block-device diagnostic |
-| `CFPROBE.COM` | Standalone hardware probe; not a mounted drive |
-| `CFBENCH.COM` | File benchmark on C: (creates a 512 KiB scratch file, refuses an existing filename) |
-| `CFCTL.COM` | Status and experimental manual media management on C: |
-| `TESTCF.BAT` | Runs the read diagnostic; logs to A:\RESULTS.TXT |
-| `BENCHCF.BAT` | Runs the write/read benchmark on a backed-up card; logs to A:\RESULTS.TXT |
+| `CFUTIL` | Status and card identity |
+| `CFUTIL /M` | Mount; rebuild DOS media state before restoring configured access |
+| `CFUTIL /U` | Flush, disconnect and reserve letter offline |
+| `CFUTIL /S` | Interactive safe swap |
+| `CFUTIL /RO` | Set read-only |
+| `CFUTIL /RW` | Set read/write |
+| `CFUTIL /B` | 512 KiB sequential and random file benchmark; creates exclusive scratch file, verifies and deletes on success |
+| `CFUTIL /T` | Read-only volume test, repeated sector reads at 32/64 MiB boundaries if present and final sector, directory/file read |
+| `CFUTIL /P` | Read-only partition/volume information; mounted volume test or offline raw MBR probe |
+| `CFUTIL /F16` | Destructive partition + quick format, FAT12 up to 16 MiB |
+| `CFUTIL /F32` | Destructive partition + quick format, near 32 MB FAT12, 8 KiB clusters |
+| `CFUTIL /FAT16` | Destructive partition + quick format, FAT16, nominal 32 MB to near 2 GiB |
+| `CFUTIL /?` | Help |
 
-The utilities expect DOS 6; the media-control utility requires DOS 6.22 specifically. The benchmark and control utility expect the LPTSTORE drive to be C:. The standalone probe is for diagnosing an unmounted device, not a live mounted drive.
+`QUALIFY` runs /T and /B, saving A:\RESULTS.TXT. Benchmark latency is within a 512 KiB file, not full-card random access. Repeated sector reads exercise addressing but are not independent proof that no LBA aliases exist. Only back-up/test cards should be used for write qualification.
 
-## Experimental removable mode
+### Swap procedure
 
-Add `/REMOVABLE` after `/RW` in `CONFIG.SYS` to enable experimental media swapping. No Windows, SMARTDRV, SHARE, redirectors or TSR disk caches while swapping. Run CFCTL directly from A: with all CF applications and files closed. Do not swap during FCB applications, batch jobs or redirected I/O.
+Close Windows, applications and all CF files. Disable SMARTDRV, SHARE, redirectors, TSR caches and FCB applications before swapping. Boot with `/SUPSWAP`. From the A: prompt run `CFUTIL /S`. Only after it reports safely unmounted switch off the external reader, change cards, switch the reader on, then press Enter. Never remove a live card. The DOS drive letter is reserved even when offline. If the rebuild fails, reboot before use. DOS 6.22 internal DPB/SFT structures are used; open-file checks cannot guarantee safety for FCB apps or third-party caches. No surprise-removal handling. Other DOS versions are not supported by CFUTIL.
 
-- `CFCTL` — status, model, firmware, whole MiB, access mode.
-- `CFCTL /U` — flush DOS, disconnect, reserve C: offline.
-- `CFCTL /M` — reprobe, request DOS media rebuild, mount read-only.
-- `CFCTL /S` — unmount then prompt for replacement and remount on Enter.
-- `CFCTL /RO` — flush and make the current card read-only.
-- `CFCTL /RW` — flush and enable writes on the current card.
+### Partitioning and formatting (spare cards only)
 
-Switch off only the external reader after CFCTL reports unmounted. Replace the CF, switch the reader on, and press Enter. Never hot-plug a live CF. Check `DIR C:` before enabling writes. Do not remove media on a failed unmount; reboot after a failed DOS rebuild or I/O fault. C: remains assigned while offline. The open-file scan is not a guarantee for FCB applications or third-party caches. There is no automatic surprise-removal detection. Use backed-up test media only.
+Reboot with F5 to bypass CONFIG.SYS and AUTOEXEC.BAT; run from A: with no other parallel storage driver or cache. CFUTIL refuses formatting if LPTSTORE is installed (including offline). Choose /F16, /F32 or /FAT16 explicitly. Check displayed device identity. Type uppercase ERASE to proceed. Do not swap during the operation. Existing partition table and filesystem metadata are overwritten. This is a quick format, not secure erasure or a surface test. Metadata is read back and cache flushed if advertised. MBR is written last. Reboot normally to mount. Formatting is unqualified on hardware; a failure may leave the card unusable until reformatted. No multi-partition editor or bootable CF system transfer is implemented.
+
+FAT12 profiles use 512-byte sectors, 16 sectors/cluster, two 12-sector FATs, 512 root entries, one reserved sector, start LBA63. /F32 caps at 65,024 sectors (31.75 MiB) and accepts nominal 32 MB cards with at least 60,000 sectors. FAT16 profile uses two 256-sector FATs, 4–64 sectors/cluster, one reserved sector and 512 root entries, maximum 0x3ff000 sectors. Host DOS determines FAT compatibility. Actual card capacities and different geometry must be qualified; target 16 MB–2 GB.
 
 ## Build
 
-GNU Make and GNU binutils with ELF i386 support (`as`, `ld`) are required. No Python, proprietary assembler or compiler is required. On Windows, use a GNU toolchain targeting i386 ELF, or WSL. Override `AS` and `LD` on the make command line if necessary.
-
-```sh
-make
-make clean
-```
-
-Outputs: `LPTSTORE.SYS`, `CFTEST.COM`, `CFPROBE.COM`, `CFBENCH.COM`, `CFCTL.COM`.
+GNU Make and GNU binutils with ELF i386 support (as, ld). No Python or proprietary compiler needed. On Windows use WSL or i386 ELF GNU toolchain. `make` builds LPTSTORE.SYS and CFUTIL.COM. `make clean` removes build outputs. CFUTIL links the shared driver probe and three command modules into a single COM; its 33 KiB transient scratch space is shared. It requires 64 KiB free program memory. MEMX and DOS system files are not part of the source build.
 
 ## Status
 
-R15 demonstrated mounting and Windows 3.0 startup on the PC-7100. R16B is the preceding read/write baseline. R17 adds experimental manual media swapping; it has not been physically qualified for swapping. Version 0.0.1 has been assembled and linked, but requires its own hardware regression test. The private `SHPCFR1` signature and R17 control ABI are intentionally unchanged for tool compatibility. No generic XT compatibility claim is made yet.
+0.0.3 is experimental, derived from 0.0.2. Default access is now read/write, swap support is opt-in, and CFUTIL /RO and /RW work in fixed mode. Remount validates the volume using the configured access mode before restoring writes. R15 physically demonstrated CF access and Windows 3.0 startup. The write and removable paths in this release, offline startup, new formatting, large-card access and the combined COM have not been hardware qualified. Fixed resident size is approximately 5.5 KiB; optional swap mode approximately 9.9 KiB (full initializer retained). No change to the R10B read engine or write handshake. Reducing removable resident footprint and generic XT support remain outstanding.
 
-## License
+## Planned device support
 
-See `COPYING` (GNU GPL version 2). EPAT protocol sequences are based on Linux `epat.c` by Grant R. Guenther, GPL-2.0-or-later; original attribution is retained in `engine.inc`. No DOS system files, Shuttle binaries, or ROM images are distributed here.
+- Original parallel Iomega ZIP 100: PPA transport, SCSI command backend; next development target.
+- ZIP Plus and newer parallel drives: IMM transport; separate qualification.
+- CFLPT 8-bit adapter: protocol and unidirectional LPT compatibility to be established from hardware or vendor documentation.
+- Generic XT parallel port: separate I/O backend, with Sharp PC-7100 MMIO acceleration retained.
+
+The ZIP backend will share the DOS block-device, partition discovery and media-state code, but not the ATA command engine. Initial work will use read-only INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY and READ commands, followed by controlled write and eject qualification. Only selected backend code should remain resident. See Linux `drivers/scsi/ppa.c` and `drivers/scsi/imm.c` for transport references; no ZIP support is present in 0.0.3.
+
+## Licence
+
+GNU GPL v2, see COPYING. EPAT protocol sequences based on Linux epat.c by Grant R. Guenther, GPL-2.0-or-later. Original attribution retained in engine.inc. No DOS system files, Shuttle binaries or ROM images in source/binary ZIP packages.
